@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Duck Hunt Arcade</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #05050f;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Courier New', monospace;
+  }
+  canvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    cursor: none;
+    width: 100vw;
+    height: 100vh;
+    object-fit: contain;
+    display: block;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const W = 512;
+const H = 480;
+canvas.width = W;
+canvas.height = H;
+
+const SKY_BOTTOM = H - 80;
+const GRASS_TOP = SKY_BOTTOM;
+const GRASS_BOTTOM = H;
+const SCOREBOARD_H = 44;
+
+// -- GAME STATE --
+let score = 0;
+let wave = 1;
+let ducksInWave = 3;
+let ducksSpawned = 0;
+let ducksHit = 0;
+let ducksNeeded = 2;
+let ducksEscaped = 0;
+let ducksEscapedTotal = 0;
+const MAX_ESCAPED_TOTAL = 12;
+let ammo = 0;
+let maxAmmo = 0;
+
+const WAVE_INTRO = 0;
+const WAVE_ACTIVE = 1;
+const WAVE_TRANSITION = 2;
+let waveState = WAVE_INTRO;
+let waveTimer = 0;
+let spawnDelay = 0;
+let waveClear = false;
+let waveBonus = 0;
+let gameOver = false;
+let finalScore = 0;
+
+// -- ENTITIES --
+let ducks = [];
+let particles = [];
+let popups = [];
+let flashes = [];
+
+// -- INPUT --
+let mouseX = W / 2;
+let mouseY = H / 2;
+let shotCooldown = 0;
+
+// -- DOG --
+let dogX = W / 2 - 24;
+let dogY = GRASS_TOP - 48;
+let dogFrame = 0;
+let dogTimer = 0;
+let dogState = 'idle';
+let dogTargetX = W / 2;
+let dogRetrieving = false;
+let dogPickupTimer = 0;
+let dogHidden = true;
+
+// -- SCREEN SHAKE --
+let shakeX = 0;
+let shakeY = 0;
+let shakeIntensity = 0;
+
+// -- CONSTANTS --
+const DUCK_COLORS = [
+  { body: '#8B4513', wing: '#A0522D', head: '#228B22' },
+  { body: '#D2691E', wing: '#CD853F', head: '#2E8B57' },
+  { body: '#654321', wing: '#8B6914', head: '#006400' },
+];
+
+// -- WAVE SETUP --
+function setupWave() {
+  ducksInWave = Math.min(4 + wave, 10);
+  ducksNeeded = Math.max(2, Math.ceil(ducksInWave * 0.5));
+  maxAmmo = ducksInWave + 6;
+  ammo = maxAmmo;
+  ducksSpawned = 0;
+  ducksHit = 0;
+  ducksEscaped = 0;
+  waveTimer = 0;
+  spawnDelay = 10;
+  waveClear = false;
+}
+
+function nextWave() {
+  wave++;
+  setupWave();
+  waveState = WAVE_INTRO;
+}
+
+// -- SPAWN --
+function spawnDuck() {
+  const color = DUCK_COLORS[Math.floor(Math.random() * DUCK_COLORS.length)];
+  const size = 34 + Math.random() * 14;
+  const fromLeft = Math.random() > 0.5;
+  const speed = Math.min(1.2 + wave * 0.5 + Math.random() * 1.2, 8);
+  ducks.push({
+    x: fromLeft ? -40 : W + 40,
+    y: SCOREBOARD_H + 50 + Math.random() * (SKY_BOTTOM - SCOREBOARD_H - 120),
+    vx: fromLeft ? speed : -speed,
+    vxBase: fromLeft ? speed : -speed,
+    vy: 0,
+    size: size,
+    color: color,
+    wingFrame: 0,
+    wingTimer: 0,
+    wingDir: 1,
+    alive: true,
+    points: 100 * wave,
+    pattern: Math.floor(Math.random() * 3),
+    patternTimer: 60 + Math.floor(Math.random() * 40),
+    hit: false,
+    hitFlash: 0,
+    fallTimer: 0,
+    opacity: 1,
+    bobPhase: Math.random() * Math.PI * 2,
+    velocityPhase: Math.random() * Math.PI * 2,
+    freezeTimer: 0,
+    spin: 0,
+    spinVelocity: 0,
+    landed: false,
+  });
+}
+
+// -- HELPERS --
+function drawPixelRect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.floor(x), Math.floor(y), w, h);
+}
+function shade(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = ((n >> 16) & 255) * 0.6 | 0, g = ((n >> 8) & 255) * 0.6 | 0, b = (n & 255) * 0.6 | 0;
+  return 'rgb(' + r + ',' + g + ',' + b + ')';
+}
+
+// -- DRAW DUCK --
+function drawDuck(duck) {
+  if (!duck.alive && duck.opacity <= 0) return;
+  const s = duck.size / 16;
+  const x = Math.floor(duck.x);
+  const y = Math.floor(duck.y);
+  const c = duck.color;
+
+  ctx.save();
+  ctx.globalAlpha = duck.opacity;
+  ctx.translate(x, y);
+
+  // Apply spin if falling
+  if (duck.hit && duck.freezeTimer <= 0) {
+    ctx.rotate(duck.spin);
+  }
+
+  if (duck.vx < 0 && !duck.hit) ctx.scale(-1, 1);
+
+  // Hit flash overlay
+  if (duck.hitFlash > 0 && duck.hitFlash > 4) {
+    drawPixelRect(-9*s, -4*s, 18*s, 12*s, '#FFFFFF');
+    drawPixelRect(5*s, -9*s, 8*s, 8*s, '#FFFFFF');
+  } else {
+    // Wing (behind body) — smooth 3-frame flap with a shaded tip
+    if (duck.hit && duck.freezeTimer > 0) {
+      drawPixelRect(-12*s, -9*s, 10*s, 5*s, c.wing);
+      drawPixelRect(-12*s, -1*s, 10*s, 5*s, c.wing);
+    } else if (duck.wingFrame === 0) {
+      drawPixelRect(-7*s, -10*s, 11*s, 7*s, c.wing);
+      drawPixelRect(-9*s, -10*s, 3*s, 5*s, shade(c.wing));
+    } else if (duck.wingFrame === 1) {
+      drawPixelRect(-9*s, -2*s, 12*s, 5*s, c.wing);
+      drawPixelRect(-11*s, -2*s, 3*s, 5*s, shade(c.wing));
+    } else {
+      drawPixelRect(-7*s, 3*s, 11*s, 7*s, c.wing);
+      drawPixelRect(-9*s, 5*s, 3*s, 5*s, shade(c.wing));
+    }
+    // Body (rounded, layered)
+    drawPixelRect(-9*s, -1*s, 16*s, 8*s, c.body);
+    drawPixelRect(-6*s, -5*s, 12*s, 5*s, c.body);
+    drawPixelRect(-3*s, 6*s, 9*s, 2*s, c.body);
+    drawPixelRect(-11*s, 1*s, 3*s, 4*s, c.body);         // tail
+    // Head + neck
+    drawPixelRect(4*s, -3*s, 4*s, 4*s, c.head);
+    drawPixelRect(5*s, -8*s, 7*s, 6*s, c.head);
+    drawPixelRect(6*s, -10*s, 5*s, 2*s, c.head);
+    // Beak
+    drawPixelRect(11*s, -6*s, 6*s, 3*s, '#FFB000');
+    drawPixelRect(11*s, -3*s, 4*s, 2*s, '#E08A00');
+    // Eye
+    drawPixelRect(8*s, -7*s, 3*s, 3*s, '#FFFFFF');
+    drawPixelRect(9*s, -6*s, 1*s, 1*s, '#000');
+    // Feet
+    drawPixelRect(-1*s, 7*s, 3*s, 3*s, '#FF8C00');
+    drawPixelRect(4*s, 7*s, 3*s, 3*s, '#FF8C00');
+  }
+
+  // X eyes when falling
+  if (duck.hit && duck.freezeTimer <= 0) {
+    drawPixelRect(7*s, -8*s, 4*s, 4*s, '#000');
+    drawPixelRect(8*s, -7*s, 1*s, 1*s, '#FFF');
+  }
+
+  ctx.restore();
+}
+
+// -- BACKGROUND --
+function drawBackground() {
+  for (let y = SKY_BOTTOM; y >= SCOREBOARD_H; y -= 6) {
+    const t = (y - SCOREBOARD_H) / (SKY_BOTTOM - SCOREBOARD_H);
+    const r = Math.floor(70 + t * 90);
+    const g = Math.floor(160 + t * 60);
+    const b = Math.floor(245 - t * 25);
+    drawPixelRect(0, y, W, 6, `rgb(${r},${g},${b})`);
+  }
+
+  for (let y = GRASS_TOP; y < GRASS_BOTTOM; y += 4) {
+    const t2 = (y - GRASS_TOP) / (GRASS_BOTTOM - GRASS_TOP);
+    const g = Math.floor(205 - t2 * 95);
+    drawPixelRect(0, y, W, 4, `rgb(${Math.floor(64 - t2*30)},${g},${Math.floor(52 - t2*24)})`);
+  }
+
+  // grass blades along the horizon (varied height + highlight)
+  for (let x = 0; x < W; x += 8) {
+    const h = 8 + Math.abs(Math.sin(x * 0.35)) * 12;
+    const dark = (Math.floor(x / 8) % 2 === 0);
+    drawPixelRect(x, GRASS_TOP - h, 8, h, dark ? '#2f9e2f' : '#39b339');
+    drawPixelRect(x + 2, GRASS_TOP - h, 3, Math.floor(h * 0.5), dark ? '#49c449' : '#5cd65c');
+  }
+
+  // layered pixel trees
+  [50, 175, 330, 455].forEach(tx => {
+    drawPixelRect(tx + 8, GRASS_TOP - 34, 8, 30, '#5C3317');
+    drawPixelRect(tx + 8, GRASS_TOP - 34, 3, 30, '#71401f');
+    drawPixelRect(tx - 2, GRASS_TOP - 58, 28, 20, '#1f7a1f');
+    drawPixelRect(tx + 2, GRASS_TOP - 68, 20, 16, '#2b9e2b');
+    drawPixelRect(tx + 6, GRASS_TOP - 74, 12, 10, '#3fc23f');
+    drawPixelRect(tx + 5, GRASS_TOP - 60, 6, 6, '#5cd65c');
+  });
+
+  // soft rounded clouds
+  [{x:50,y:55,w:62},{x:195,y:35,w:52},{x:370,y:62,w:72},{x:455,y:40,w:46}].forEach(cl => {
+    drawPixelRect(cl.x, cl.y, cl.w, 9, '#eef4ff');
+    drawPixelRect(cl.x+6, cl.y-6, cl.w-12, 8, '#ffffff');
+    drawPixelRect(cl.x+14, cl.y-11, cl.w-28, 6, '#ffffff');
+    drawPixelRect(cl.x, cl.y+8, cl.w, 3, '#cdd8ec');
+  });
+}
+
+// -- RETRO SCOREBOARD --
+function drawScoreboard() {
+  ctx.fillStyle = '#0c0c1c';
+  ctx.fillRect(0, 0, W, SCOREBOARD_H);
+
+  ctx.fillStyle = '#2a2a4a';
+  ctx.fillRect(0, 0, W, 2);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let y = 2; y < SCOREBOARD_H; y += 3) {
+    ctx.fillRect(0, y, W, 1);
+  }
+
+  ctx.fillStyle = '#FFD700';
+  ctx.fillRect(0, SCOREBOARD_H - 2, W, 2);
+  ctx.fillStyle = '#8B6914';
+  ctx.fillRect(0, SCOREBOARD_H, W, 2);
+
+  // LEFT: SCORE
+  ctx.font = 'bold 9px monospace';
+  ctx.fillStyle = '#FFD700';
+  ctx.textAlign = 'left';
+  ctx.fillText('SCORE', 14, 12);
+  ctx.font = 'bold 17px monospace';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(String(score).padStart(6, '0'), 12, 32);
+
+  // CENTER: ROUND
+  ctx.font = 'bold 9px monospace';
+  ctx.fillStyle = '#00CED1';
+  ctx.textAlign = 'center';
+  ctx.fillText('ROUND', W / 2, 12);
+  ctx.font = 'bold 22px monospace';
+  ctx.fillStyle = '#FFFF00';
+  ctx.fillText(String(wave).padStart(2, '0'), W / 2, 34);
+
+  // RIGHT: DUCKS
+  ctx.font = 'bold 9px monospace';
+  ctx.fillStyle = '#FFD700';
+  ctx.textAlign = 'right';
+  ctx.fillText('DUCKS', W - 14, 12);
+  ctx.font = 'bold 15px monospace';
+  ctx.fillStyle = ducksHit >= ducksNeeded ? '#00FF66' : '#FFFFFF';
+  ctx.fillText(`${ducksHit}/${ducksNeeded}`, W - 14, 32);
+
+  // AMMO
+  const ammoX = W / 2 + 70;
+  const ammoY = 8;
+  ctx.font = 'bold 8px monospace';
+  ctx.fillStyle = '#FFD700';
+  ctx.textAlign = 'left';
+  ctx.fillText('AMMO', ammoX, ammoY + 6);
+
+  const bulletW = 12;
+  const bulletH = 7;
+  const spacing = 3;
+  const startX = ammoX;
+  for (let i = 0; i < maxAmmo; i++) {
+    const bx = startX + i * (bulletW + spacing);
+    const by = ammoY + 10;
+    if (i < ammo) {
+      drawPixelRect(bx, by, bulletW, bulletH, '#FF3333');
+      drawPixelRect(bx + 1, by - 2, bulletW - 2, 3, '#FFD700');
+      drawPixelRect(bx + 2, by + 1, 2, bulletH - 2, '#FF6666');
+    } else {
+      drawPixelRect(bx, by, bulletW, bulletH, '#1a1a2a');
+      drawPixelRect(bx + 1, by + 1, bulletW - 2, bulletH - 2, '#0c0c18');
+    }
+  }
+}
+
+// -- CROSSHAIR --
+function drawCrosshair() {
+  const cx = Math.floor(mouseX);
+  const cy = Math.floor(mouseY);
+
+  ctx.fillStyle = ammo > 0 ? '#FF2222' : '#442222';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ammo > 0 ? '#FF4444' : '#554444';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx - 14, cy); ctx.lineTo(cx - 4, cy);
+  ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 14, cy);
+  ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy - 4);
+  ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 14);
+  ctx.stroke();
+
+  ctx.strokeStyle = ammo > 0 ? 'rgba(255,68,68,0.5)' : 'rgba(85,68,68,0.5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+// -- MUZZLE FLASH --
+function drawFlashes() {
+  flashes.forEach(f => {
+    const alpha = f.life / f.maxLife;
+    if (f.type === 'muzzle') {
+      const r = f.r * (1.2 - alpha * 0.2);
+      ctx.fillStyle = `rgba(255,255,220,${alpha})`;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255,180,0,${alpha * 0.8})`;
+      ctx.lineWidth = 3 * alpha + 1;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        const ang = (i / 4) * Math.PI * 2 + f.rot;
+        ctx.strokeStyle = `rgba(255,255,100,${alpha * 0.6})`;
+        ctx.lineWidth = 2 * alpha + 1;
+        ctx.beginPath();
+        ctx.moveTo(f.x + Math.cos(ang) * r, f.y + Math.sin(ang) * r);
+        ctx.lineTo(f.x + Math.cos(ang) * (r + 8), f.y + Math.sin(ang) * (r + 8));
+        ctx.stroke();
+      }
+    }
+  });
+}
+
+// -- POPUPS --
+function drawPopups() {
+  popups.forEach(p => {
+    const alpha = Math.min(1, p.life / 30);
+    ctx.globalAlpha = alpha;
+    ctx.font = p.font || 'bold 11px monospace';
+    ctx.fillStyle = p.color;
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.strokeText(p.text, p.x, p.y);
+    ctx.fillText(p.text, p.x, p.y);
+    ctx.globalAlpha = 1;
+  });
+}
+
+// -- DOG --
+function drawDog() {
+  if (dogHidden && dogState !== 'retrieve' && dogState !== 'pickup' && dogState !== 'return') return;
+  const dx = Math.floor(dogX), dy = Math.floor(dogY);
+  const left = (dogState === 'return');
+  const hasDuck = (dogState === 'pickup' || dogState === 'return' || dogState === 'celebrate');
+  const bob = Math.sin(dogTimer * 0.2) * 2;
+  ctx.save();
+  ctx.translate(dx + (left ? 56 : 0), dy + bob);
+  if (left) ctx.scale(-1, 1);
+  drawDogBody(hasDuck, dogState === 'mock');
+  ctx.restore();
+}
+function drawDogBody(duck, laughing) {
+  const BR = '#8a5a2b', BRD = '#5f3d1a', WH = '#f3ecda', BLK = '#1a1a1a';
+  drawPixelRect(11, 34, 7, 12, WH); drawPixelRect(25, 34, 7, 12, WH);   // legs
+  drawPixelRect(0, 12, 6, 12, BR); drawPixelRect(0, 10, 6, 4, BRD);      // tail up
+  drawPixelRect(4, 22, 30, 14, WH); drawPixelRect(4, 22, 30, 6, BR);     // body
+  drawPixelRect(26, 14, 17, 15, WH); drawPixelRect(26, 12, 17, 6, BR);   // head
+  drawPixelRect(24, 16, 8, 19, BRD);                                     // floppy ear
+  drawPixelRect(41, 22, 9, 6, WH); drawPixelRect(47, 22, 4, 4, BLK);     // snout + nose
+  drawPixelRect(35, 18, 3, 3, BLK);                                      // eye
+  if (laughing) drawPixelRect(40, 26, 9, 3, BLK); else drawPixelRect(41, 27, 7, 1, BLK);
+  if (duck) { drawPixelRect(39, 30, 13, 7, '#7a4a1f'); drawPixelRect(50, 30, 5, 4, '#ffcf3a'); }
+}
+
+// -- PARTICLES --
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.globalAlpha = p.life;
+    drawPixelRect(Math.floor(p.x), Math.floor(p.y), p.size, p.size, p.color);
+  });
+  ctx.globalAlpha = 1;
+}
+
+// -- WAVE OVERLAY --
+function drawWaveOverlay() {
+  if (waveState === WAVE_INTRO) {
+    const t = waveTimer;
+    const dimAlpha = t < 20 ? t / 20 * 0.5 : t > 70 ? (90 - t) / 20 * 0.5 : 0.5;
+    ctx.fillStyle = `rgba(0,0,0,${Math.max(0, dimAlpha)})`;
+    ctx.fillRect(0, SCOREBOARD_H, W, H - SCOREBOARD_H);
+
+    if (t > 15 && t < 75) {
+      const alpha = Math.min(1, (t - 15) / 10);
+      ctx.globalAlpha = alpha;
+
+      ctx.font = 'bold 38px monospace';
+      ctx.fillStyle = '#FFD700';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 4;
+      ctx.strokeText(`ROUND ${wave}`, W / 2, H / 2 - 10);
+      ctx.fillText(`ROUND ${wave}`, W / 2, H / 2 - 10);
+
+      ctx.font = 'bold 14px monospace';
+      ctx.fillStyle = '#FFF';
+      ctx.fillText(`${ducksInWave} DUCKS — HIT ${ducksNeeded} TO CLEAR`, W / 2, H / 2 + 25);
+
+      ctx.globalAlpha = 1;
+    }
+  } else if (waveState === WAVE_TRANSITION) {
+    const t = waveTimer;
+    const dimAlpha = Math.min(0.6, t / 30 * 0.6);
+    ctx.fillStyle = `rgba(0,0,0,${dimAlpha})`;
+    ctx.fillRect(0, SCOREBOARD_H, W, H - SCOREBOARD_H);
+
+    if (t > 10 && t < 110) {
+      if (waveClear) {
+        ctx.font = 'bold 32px monospace';
+        ctx.fillStyle = '#00FF66';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 4;
+        ctx.strokeText('WAVE CLEAR!', W / 2, H / 2 - 15);
+        ctx.fillText('WAVE CLEAR!', W / 2, H / 2 - 15);
+
+        if (waveBonus > 0) {
+          ctx.font = 'bold 16px monospace';
+          ctx.fillStyle = '#FFFF00';
+          ctx.fillText(`BONUS +${waveBonus}`, W / 2, H / 2 + 15);
+        }
+        if (ducksHit === ducksInWave && ducksEscaped === 0) {
+          ctx.font = 'bold 12px monospace';
+          ctx.fillStyle = '#00FFFF';
+          ctx.fillText('PERFECT WAVE! +1000', W / 2, H / 2 + 38);
+        }
+      } else {
+        ctx.font = 'bold 32px monospace';
+        ctx.fillStyle = '#FF3333';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 4;
+        ctx.strokeText('WAVE FAILED', W / 2, H / 2 - 15);
+        ctx.fillText('WAVE FAILED', W / 2, H / 2 - 15);
+
+        ctx.font = 'bold 14px monospace';
+        ctx.fillStyle = '#FF8888';
+        ctx.fillText(`${ducksHit}/${ducksNeeded} DUCKS HIT`, W / 2, H / 2 + 15);
+      }
+    }
+  }
+}
+
+// -- GAME OVER --
+function drawGameOver() {
+  // Dark overlay
+  ctx.fillStyle = 'rgba(0,0,0,0.8)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Animated background effect
+  const pulse = Math.sin(waveTimer * 0.05) * 0.1 + 0.9;
+
+  // Game Over box
+  const boxW = 300;
+  const boxH = 200;
+  const boxX = (W - boxW) / 2;
+  const boxY = (H - boxH) / 2 - 10;
+
+  // Box background
+  ctx.fillStyle = '#0c0c1c';
+  ctx.fillRect(boxX, boxY, boxW, boxH);
+  ctx.strokeStyle = '#FFD700';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(boxX, boxY, boxW, boxH);
+  ctx.strokeStyle = '#8B6914';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(boxX + 3, boxY + 3, boxW - 6, boxH - 6);
+
+  // Title
+  ctx.font = `bold ${36 * pulse}px monospace`;
+  ctx.fillStyle = '#FF2222';
+  ctx.textAlign = 'center';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 4;
+  ctx.strokeText('GAME OVER', W / 2, boxY + 45);
+  ctx.fillText('GAME OVER', W / 2, boxY + 45);
+
+  // Divider line
+  ctx.fillStyle = '#FFD700';
+  ctx.fillRect(boxX + 30, boxY + 58, boxW - 60, 2);
+
+  // Final Score
+  ctx.font = 'bold 12px monospace';
+  ctx.fillStyle = '#AAA';
+  ctx.fillText('FINAL SCORE', W / 2, boxY + 85);
+  ctx.font = 'bold 28px monospace';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(String(finalScore).padStart(6, '0'), W / 2, boxY + 115);
+
+  // Stats
+  ctx.font = 'bold 12px monospace';
+  ctx.fillStyle = '#00CED1';
+  ctx.fillText(`REACHED ROUND ${wave}`, W / 2, boxY + 145);
+
+  // Restart prompt
+  if (waveTimer % 50 < 35) {
+    ctx.font = 'bold 13px monospace';
+    ctx.fillStyle = '#FFD700';
+    ctx.fillText('CLICK TO RESTART', W / 2, boxY + 178);
+  }
+}
+
+// -- RESET --
+function resetGame() {
+  score = 0;
+  wave = 1;
+  ducksEscapedTotal = 0;
+  ducks = [];
+  particles = [];
+  popups = [];
+  flashes = [];
+  setupWave();
+  waveState = WAVE_INTRO;
+  gameOver = false;
+  dogState = 'sniff';
+  dogTimer = 0;
+  dogHidden = true;
+  dogRetrieving = false;
+  shakeIntensity = 0;
+}
+
+// -- SHOOT --
+function shoot() {
+  if (shotCooldown > 0 || ammo <= 0 || gameOver) return;
+  ammo--;
+  shotCooldown = 7;
+
+  // Screen shake
+  shakeIntensity = 3;
+
+  flashes.push({
+    type: 'muzzle',
+    x: mouseX,
+    y: mouseY,
+    r: 8,
+    life: 8,
+    maxLife: 8,
+    rot: Math.random() * Math.PI * 2,
+  });
+
+  let hitDuck = false;
+  for (let i = ducks.length - 1; i >= 0; i--) {
+    const d = ducks[i];
+    if (!d.alive || d.hit) continue;
+    const dx = mouseX - d.x;
+    const dy = mouseY - d.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist < d.size + 10) {
+      // HIT!
+      d.hit = true;
+      d.fallTimer = 0;
+      d.freezeTimer = 14; // Freeze for 14 frames before falling
+      d.hitFlash = 8;
+      d.spinVelocity = (Math.random() - 0.5) * 0.25; // Random initial spin
+      ducksHit++;
+      score += d.points;
+
+      popups.push({
+        x: d.x,
+        y: d.y - d.size,
+        text: `+${d.points}`,
+        color: '#FFFF00',
+        font: 'bold 13px monospace',
+        life: 40,
+        maxLife: 40,
+        vy: -1.2,
+      });
+
+      for (let j = 0; j < 16; j++) {
+        particles.push({
+          x: d.x,
+          y: d.y,
+          vx: (Math.random() - 0.5) * 7,
+          vy: (Math.random() - 0.5) * 7 - 1,
+          size: 2 + Math.floor(Math.random() * 4),
+          color: j % 3 === 0 ? '#FFD700' : j % 3 === 1 ? '#FF4444' : '#FFFFFF',
+          life: 1,
+          decay: 0.025 + Math.random() * 0.02,
+        });
+      }
+
+      dogState = 'celebrate';
+      dogTimer = 0;
+      break;
+    }
+  }
+
+  if (!hitDuck) {
+    popups.push({
+      x: mouseX,
+      y: mouseY - 20,
+      text: 'MISS',
+      color: '#FF4444',
+      font: 'bold 9px monospace',
+      life: 20,
+      maxLife: 20,
+      vy: -0.8,
+    });
+
+    for (let j = 0; j < 4; j++) {
+      particles.push({
+        x: mouseX,
+        y: mouseY,
+        vx: (Math.random() - 0.5) * 3,
+        vy: (Math.random() - 0.5) * 3,
+        size: 2,
+        color: '#666',
+        life: 0.6,
+        decay: 0.06,
+      });
+    }
+
+    dogState = 'mock';
+    dogTimer = 0;
+  }
+
+  if (ammo <= 0 && ducks.filter(d => d.alive && !d.hit).length > 0) {
+    ducks.forEach(d => {
+      if (d.alive && !d.hit) {
+        d.vxBase *= 1.4;
+        d.vx *= 1.4;
+        d.vy = Math.abs(d.vy) * 1.4;
+      }
+    });
+  }
+}
+
+// -- UPDATE --
+function update() {
+  if (gameOver) {
+    waveTimer++;
+    return;
+  }
+
+  // Screen shake decay
+  if (shakeIntensity > 0) {
+    shakeX = (Math.random() - 0.5) * shakeIntensity * 2;
+    shakeY = (Math.random() - 0.5) * shakeIntensity * 2;
+    shakeIntensity *= 0.85;
+    if (shakeIntensity < 0.2) shakeIntensity = 0;
+  } else {
+    shakeX = 0;
+    shakeY = 0;
+  }
+
+  // Spawn logic
+  if (waveState === WAVE_ACTIVE) {
+    const maxOnScreen = Math.min(4, 2 + Math.floor(wave / 2));
+    spawnDelay--;
+    if (ducksSpawned < ducksInWave && ducks.filter(d => d.alive && !d.hit).length < maxOnScreen && spawnDelay <= 0) {
+      spawnDuck();
+      ducksSpawned++;
+      spawnDelay = 12 + Math.floor(Math.random() * 10);
+    }
+
+    // Check wave end
+    if (ducksSpawned >= ducksInWave && ducks.filter(d => d.alive).length === 0) {
+      waveState = WAVE_TRANSITION;
+      waveTimer = 0;
+      waveClear = ducksHit >= ducksNeeded;
+      waveBonus = 0;
+      if (ducksHit > 0) {
+        waveBonus = wave * 50 + (ammo * 20);
+        if (ducksHit === ducksInWave && ducksEscaped === 0) waveBonus += 1000;
+        score += waveBonus;
+      }
+      // endless mode: always advance to the next wave, never game over
+      dogState = waveClear ? 'jump' : 'mock';
+      dogTimer = 0;
+    }
+  } else if (waveState === WAVE_INTRO) {
+    waveTimer++;
+    if (waveTimer >= 45) {
+      waveState = WAVE_ACTIVE;
+      waveTimer = 0;
+    }
+  } else if (waveState === WAVE_TRANSITION) {
+    waveTimer++;
+    if (waveTimer >= 45) {
+      ducksEscapedTotal += ducksEscaped;
+      nextWave();   // endless — always start the next wave
+    }
+  }
+
+  // Update ducks
+  ducks.forEach(duck => {
+    if (!duck.alive) return;
+
+    if (duck.hit) {
+      if (duck.freezeTimer > 0) {
+        // Frozen moment - duck hangs in air, wings spread
+        duck.freezeTimer--;
+        duck.wingFrame = 1;
+        // Slight deceleration
+        duck.vx *= 0.95;
+        duck.x += duck.vx * 0.3;
+      } else {
+        // Falling with gravity and spin
+        duck.fallTimer++;
+        duck.vy = Math.min(duck.vy + 0.45, 9);
+        duck.y += duck.vy;
+        duck.x += duck.vx * 0.35;
+        duck.spin += duck.spinVelocity;
+        duck.spinVelocity *= 0.985; // Spin gradually slows
+        if (duck.hitFlash > 0) duck.hitFlash--;
+
+        // Check if landed in grass
+        if (duck.y > GRASS_TOP - 10 && !duck.landed) {
+          duck.landed = true;
+          // Trigger dog retrieval
+          if (!dogRetrieving) {
+            dogRetrieving = true;
+            dogTargetX = Math.max(40, Math.min(W - 40, duck.x));
+            dogState = 'retrieve';
+            dogTimer = 0;
+            dogHidden = false;
+            dogX = dogTargetX; // Start at target x
+          }
+        }
+
+        if (duck.y > GRASS_TOP - 10) {
+          duck.opacity -= 0.06;
+          if (duck.opacity <= 0) duck.alive = false;
+        }
+      }
+    } else {
+      // Wing flapping animation
+      duck.wingTimer++;
+      if (duck.wingTimer >= 5) {
+        duck.wingTimer = 0;
+        duck.wingFrame += duck.wingDir;
+        if (duck.wingFrame > 2) { duck.wingFrame = 2; duck.wingDir = -1; }
+        if (duck.wingFrame < 0) { duck.wingFrame = 0; duck.wingDir = 1; }
+      }
+
+      // Smooth velocity variation (sine-wave modulation)
+      duck.velocityPhase += 0.025;
+      duck.vx = duck.vxBase + Math.sin(duck.velocityPhase) * 0.5;
+
+      // Gentle sine-wave bob
+      duck.bobPhase += 0.07;
+      const bobOffset = Math.sin(duck.bobPhase) * 0.7;
+
+      // Pattern movement
+      duck.patternTimer--;
+      if (duck.patternTimer <= 0) {
+        duck.pattern = Math.floor(Math.random() * 3);
+        duck.patternTimer = 50 + Math.floor(Math.random() * 40);
+      }
+
+      if (duck.pattern === 0) {
+        duck.vy -= 0.02;
+      } else if (duck.pattern === 1) {
+        duck.vy = Math.abs(duck.vy) + 0.02;
+      } else {
+        duck.vy += (Math.random() - 0.5) * 0.15;
+      }
+
+      duck.vy = Math.max(-3, Math.min(3.5, duck.vy));
+      duck.x += duck.vx;
+      duck.y += duck.vy + bobOffset;
+
+      // Bounds
+      if (duck.y < SCOREBOARD_H + 10) duck.vy = Math.abs(duck.vy);
+      if (duck.y > GRASS_TOP - 35) duck.vy = -Math.abs(duck.vy);
+
+      // Off screen = escaped
+      if (duck.x < -60 || duck.x > W + 60) {
+        duck.alive = false;
+        ducksEscaped++;
+        popups.push({
+          x: duck.x < 0 ? 30 : W - 30,
+          y: duck.y,
+          text: 'ESCAPED!',
+          color: '#FF6666',
+          font: 'bold 10px monospace',
+          life: 30,
+          maxLife: 30,
+          vy: -0.6,
+        });
+      }
+    }
+  });
+
+  ducks = ducks.filter(d => d.alive);
+
+  // Update particles
+  particles.forEach(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.12;
+    p.life -= p.decay;
+  });
+  particles = particles.filter(p => p.life > 0);
+
+  // Update popups
+  popups.forEach(p => {
+    p.y += p.vy;
+    p.life--;
+  });
+  popups = popups.filter(p => p.life > 0);
+
+  // Update flashes
+  flashes.forEach(f => f.life--);
+  flashes = flashes.filter(f => f.life > 0);
+
+  // Dog update
+  dogTimer++;
+  if (dogState === 'sniff') {
+    if (dogTimer >= 90) { dogFrame = (dogFrame + 1) % 2; dogTimer = 0; }
+  } else if (dogState === 'celebrate') {
+    if (dogTimer >= 50) { dogState = 'idle'; dogTimer = 0; }
+  } else if (dogState === 'jump') {
+    if (dogTimer >= 50) { dogState = 'idle'; dogTimer = 0; }
+  } else if (dogState === 'mock') {
+    if (dogTimer >= 40) { dogState = 'idle'; dogTimer = 0; }
+  } else if (dogState === 'idle') {
+    if (dogTimer >= 120) { dogState = 'sniff'; dogTimer = 0; }
+  } else if (dogState === 'retrieve') {
+    // Dog emerges and walks to duck
+    if (dogTimer < 20) {
+      // Emerging from grass (slide up)
+      dogY = GRASS_TOP - 48 - dogTimer * 2;
+    } else if (dogTimer < 40) {
+      // Walk to duck position
+      dogY = GRASS_TOP - 88;
+      const walkProgress = (dogTimer - 20) / 20;
+      dogX = dogTargetX + (1 - walkProgress) * 60 * (dogX < dogTargetX ? -1 : 1);
+    } else {
+      // Pickup
+      dogState = 'pickup';
+      dogTimer = 0;
+      dogY = GRASS_TOP - 88;
+    }
+  } else if (dogState === 'pickup') {
+    // Bending down to grab duck
+    if (dogTimer >= 25) {
+      dogState = 'return';
+      dogTimer = 0;
+    }
+  } else if (dogState === 'return') {
+    // Walk back into grass
+    if (dogTimer < 20) {
+      dogY = GRASS_TOP - 88 + dogTimer * 2;
+    } else if (dogTimer < 40) {
+      dogY = GRASS_TOP - 48;
+      const walkProgress = (dogTimer - 20) / 20;
+      dogX = dogTargetX - walkProgress * 60 * (dogX < dogTargetX ? -1 : 1);
+    } else {
+      // Back in grass
+      dogHidden = true;
+      dogRetrieving = false;
+      dogState = 'idle';
+      dogTimer = 0;
+    }
+  }
+
+  if (shotCooldown > 0) shotCooldown--;
+}
+
+// -- RENDER --
+function render() {
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  drawBackground();
+  ducks.forEach(drawDuck);
+  drawDog();
+  drawParticles();
+  drawPopups();
+  drawFlashes();
+  drawCrosshair();
+  drawScoreboard();
+  drawWaveOverlay();
+
+  ctx.restore();
+
+  if (gameOver) drawGameOver();
+}
+
+// -- INPUT --
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  mouseX = (e.clientX - rect.left) * (W / rect.width);
+  mouseY = (e.clientY - rect.top) * (H / rect.height);
+});
+
+canvas.addEventListener('mousedown', e => {
+  if (e.button === 0) {
+    if (gameOver && waveTimer > 30) {
+      resetGame();
+      return;
+    }
+    if (waveState === WAVE_ACTIVE) {
+      shoot();
+    }
+  }
+});
+
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// -- GAME LOOP --
+function gameLoop() {
+  update();
+  render();
+  requestAnimationFrame(gameLoop);
+}
+
+// -- INIT --
+setupWave();
+gameLoop();
+</script>
+</body>
+</html>

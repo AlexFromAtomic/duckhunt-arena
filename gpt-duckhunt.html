@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Retro Duck Hunt Arcade</title>
+  <style>
+    :root {
+      --ink: #1b1b1b;
+      --cream: #fff5cf;
+      --red: #d73822;
+      --green: #2fa52c;
+      --dark-green: #16661d;
+      --sky: #67c7ff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #101624;
+      color: var(--cream);
+      font-family: "Courier New", Courier, monospace;
+      image-rendering: pixelated;
+      user-select: none;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+    }
+
+    .shell {
+      position: relative;
+      width: min(100vw, 1200px);
+      aspect-ratio: 4 / 3;
+      max-height: 100vh;
+      border: 8px solid #0b0b0b;
+      box-shadow:
+        0 0 0 6px #3d2a18,
+        0 20px 70px rgba(0, 0, 0, .55);
+      background: var(--sky);
+      cursor: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      cursor: none;
+    }
+
+    .hint {
+      position: absolute;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      padding: 8px 12px;
+      border: 3px solid var(--ink);
+      background: rgba(255, 245, 207, .88);
+      color: var(--ink);
+      font-size: clamp(12px, 1.7vw, 18px);
+      font-weight: 900;
+      text-align: center;
+      text-shadow: 1px 1px 0 #fff;
+      pointer-events: none;
+    }
+
+    @media (max-aspect-ratio: 4 / 3) {
+      .shell {
+        width: 100vw;
+        height: min(100vh, 75vw);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" id="shell">
+    <canvas id="game" width="960" height="720" aria-label="Retro duck shooting arcade game"></canvas>
+    <div class="hint" id="hint">CLICK OR TAP TO START - SHOOT THE DUCKS</div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const shell = document.getElementById("shell");
+      const hint = document.getElementById("hint");
+
+      const W = canvas.width;
+      const H = canvas.height;
+      const GROUND_Y = 560;
+      const GRASS_H = H - GROUND_Y;
+      const DUCK_SIZE = 4;
+      const BASE_AMMO_BONUS = 2;
+      const GRAVITY = 760;
+      const MAX_ESCAPES_PER_ROUND = 3;
+
+      const state = {
+        started: false,
+        score: 0,
+        ammo: 0,
+        maxAmmo: 0,
+        round: 1,
+        waveSize: 0,
+        spawnedThisWave: 0,
+        hitThisWave: 0,
+        missedShotsThisWave: 0,
+        escapedThisWave: 0,
+        waveActive: false,
+        waveBreakTimer: 0,
+        roundBannerTimer: 0,
+        gameOver: false,
+        finalScore: 0,
+        ducks: [],
+        puffs: [],
+        floaters: [],
+        dog: {
+          mode: "hidden",
+          timer: 0,
+          x: W / 2,
+          y: GROUND_Y + 80,
+          targetY: GROUND_Y - 30,
+          holdY: GROUND_Y - 30,
+          duckPalette: null,
+          queue: []
+        },
+        mouse: { x: W / 2, y: H / 2, active: false },
+        spawnTimer: 0,
+        flashTimer: 0,
+        shotFeedback: "",
+        shotFeedbackTimer: 0,
+        last: performance.now()
+      };
+
+      const colors = {
+        sky: "#67c7ff",
+        sky2: "#8cddff",
+        cloud: "#fff8df",
+        black: "#171717",
+        white: "#fff7dc",
+        orange: "#e97920",
+        brown: "#8b4a1f",
+        tan: "#c77d35",
+        green: "#1f9b35",
+        lime: "#6bd13f",
+        darkGreen: "#12561c",
+        red: "#d73822",
+        yellow: "#ffde4f"
+      };
+
+      function clamp(n, min, max) {
+        return Math.max(min, Math.min(max, n));
+      }
+
+      function rand(min, max) {
+        return min + Math.random() * (max - min);
+      }
+
+      function ducksForRound(round) {
+        return Math.min(4 + round * 2, 18);
+      }
+
+      function ammoForRound(round, ducks) {
+        return ducks + BASE_AMMO_BONUS + Math.floor(round / 3);
+      }
+
+      function difficultySpeed(round) {
+        return 1 + Math.min((round - 1) * 0.105, 1.45);
+      }
+
+      function liveDucks() {
+        return state.ducks.filter(d => !d.dead).length;
+      }
+
+      function resetGame() {
+        state.score = 0;
+        state.ammo = 0;
+        state.maxAmmo = 0;
+        state.round = 1;
+        state.waveSize = 0;
+        state.spawnedThisWave = 0;
+        state.hitThisWave = 0;
+        state.missedShotsThisWave = 0;
+        state.escapedThisWave = 0;
+        state.waveActive = false;
+        state.waveBreakTimer = 0;
+        state.roundBannerTimer = 0;
+        state.gameOver = false;
+        state.finalScore = 0;
+        state.ducks = [];
+        state.puffs = [];
+        state.floaters = [];
+        state.spawnTimer = 0;
+        state.flashTimer = 0;
+        state.shotFeedback = "";
+        state.shotFeedbackTimer = 0;
+        state.dog.mode = "hidden";
+        state.dog.timer = 0;
+        state.dog.x = W / 2;
+        state.dog.y = GROUND_Y + 80;
+        state.dog.duckPalette = null;
+        state.dog.queue = [];
+      }
+
+      function rect(x, y, w, h, color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      }
+
+      function text(label, x, y, size, color = colors.white, align = "left") {
+        ctx.font = `900 ${size}px Courier New, monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = "top";
+        ctx.lineWidth = Math.max(3, Math.floor(size / 6));
+        ctx.strokeStyle = colors.black;
+        ctx.strokeText(label, x, y);
+        ctx.fillStyle = color;
+        ctx.fillText(label, x, y);
+      }
+
+      function startWave() {
+        state.waveSize = ducksForRound(state.round);
+        state.maxAmmo = ammoForRound(state.round, state.waveSize);
+        state.ammo = state.maxAmmo;
+        state.spawnedThisWave = 0;
+        state.hitThisWave = 0;
+        state.missedShotsThisWave = 0;
+        state.escapedThisWave = 0;
+        state.waveActive = true;
+        state.waveBreakTimer = 0;
+        state.roundBannerTimer = 1.35;
+        state.spawnTimer = 0.15;
+        state.ducks = [];
+        addFloater(`ROUND ${state.round}`, W / 2, 118, colors.yellow, 1.15, 30);
+      }
+
+      function endGame() {
+        state.gameOver = true;
+        state.started = false;
+        state.waveActive = false;
+        state.finalScore = state.score;
+        state.ammo = 0;
+        state.maxAmmo = 0;
+        state.spawnTimer = 0;
+        state.waveBreakTimer = 0;
+        state.roundBannerTimer = 0;
+        state.ducks = [];
+        state.floaters = [];
+        state.dog.queue = [];
+        hint.style.display = "none";
+        addPuff(W / 2, 176, colors.red);
+      }
+
+      function screenToCanvas(clientX, clientY) {
+        const r = canvas.getBoundingClientRect();
+        return {
+          x: (clientX - r.left) * W / r.width,
+          y: (clientY - r.top) * H / r.height
+        };
+      }
+
+      function setPointer(e) {
+        const p = screenToCanvas(e.clientX, e.clientY);
+        state.mouse.x = clamp(p.x, 0, W);
+        state.mouse.y = clamp(p.y, 0, H);
+        state.mouse.active = true;
+      }
+
+      function spawnDuck() {
+        if (state.spawnedThisWave >= state.waveSize) return;
+        const fromLeft = Math.random() > 0.5;
+        const speed = rand(105, 158) * difficultySpeed(state.round);
+        const y = GROUND_Y + 10;
+        const x = fromLeft ? rand(70, 230) : rand(W - 230, W - 70);
+        const vx = (fromLeft ? 1 : -1) * speed;
+        const vy = -rand(150, 230) * (1 + Math.min(state.round * 0.025, 0.32));
+        const bobAmp = rand(9, 22);
+        const duck = {
+          x,
+          y,
+          vx,
+          vy,
+          baseY: y,
+          targetVx: vx,
+          targetVy: vy,
+          driftTimer: rand(0.2, 0.8),
+          bobPhase: Math.random() * Math.PI * 2,
+          bobSpeed: rand(2.1, 3.7),
+          bobAmp,
+          bobOffset: Math.sin(Math.random() * Math.PI * 2) * bobAmp,
+          hit: false,
+          falling: false,
+          freezeTimer: 0,
+          dead: false,
+          counted: false,
+          flyAway: false,
+          life: rand(4.6, 6.2) - Math.min(state.round * 0.08, 1.5),
+          flash: 0,
+          wingPose: 0,
+          flap: Math.random() * 10,
+          tilt: 0,
+          spin: rand(-7.2, 7.2) || 4,
+          size: DUCK_SIZE,
+          palette: Math.random() > 0.5
+            ? { body: colors.brown, wing: colors.tan, head: colors.green }
+            : { body: "#7b5026", wing: "#ad6c30", head: "#2558a8" }
+        };
+        state.ducks.push(duck);
+        state.spawnedThisWave++;
+      }
+
+      function addPuff(x, y, color = colors.white) {
+        for (let i = 0; i < 11; i++) {
+          state.puffs.push({
+            x,
+            y,
+            vx: rand(-95, 95),
+            vy: rand(-120, 45),
+            life: rand(0.25, 0.55),
+            max: 0.55,
+            s: rand(4, 9),
+            color
+          });
+        }
+      }
+
+      function addFloater(label, x, y, color = colors.yellow, life = 0.85, size = 22) {
+        state.floaters.push({ label, x, y, life, max: life, color, size });
+      }
+
+      function queueDog(duck) {
+        state.dog.queue.push({
+          x: clamp(duck.x, 110, W - 110),
+          palette: duck.palette
+        });
+      }
+
+      function startDogRetrieve(item) {
+        state.dog.mode = "rise";
+        state.dog.timer = 0;
+        state.dog.x = item.x;
+        state.dog.y = GROUND_Y + 80;
+        state.dog.targetY = GROUND_Y - 34;
+        state.dog.holdY = GROUND_Y - 34;
+        state.dog.duckPalette = item.palette;
+      }
+
+      function updateDog(dt) {
+        const dog = state.dog;
+        if (dog.mode === "hidden") {
+          if (dog.queue.length) startDogRetrieve(dog.queue.shift());
+          return;
+        }
+
+        dog.timer += dt;
+        if (dog.mode === "rise") {
+          const t = clamp(dog.timer / 0.34, 0, 1);
+          const eased = 1 - Math.pow(1 - t, 4);
+          dog.y = GROUND_Y + 80 + (dog.targetY - (GROUND_Y + 80)) * eased;
+          if (t >= 1) {
+            dog.mode = "hold";
+            dog.timer = 0;
+            dog.y = dog.holdY;
+            addFloater("FETCH!", dog.x, dog.y - 76, colors.yellow, 0.72, 20);
+          }
+        } else if (dog.mode === "hold") {
+          dog.y = dog.holdY + Math.sin(dog.timer * 11) * 2;
+          if (dog.timer >= 0.72) {
+            dog.mode = "sink";
+            dog.timer = 0;
+          }
+        } else if (dog.mode === "sink") {
+          const t = clamp(dog.timer / 0.42, 0, 1);
+          const eased = t * t * (3 - 2 * t);
+          dog.y = dog.holdY + (GROUND_Y + 80 - dog.holdY) * eased;
+          if (t >= 1) {
+            dog.mode = "hidden";
+            dog.timer = 0;
+            dog.duckPalette = null;
+          }
+        }
+      }
+
+      function shoot() {
+        if (state.gameOver) {
+          resetGame();
+          state.started = true;
+          hint.style.display = "none";
+          startWave();
+          return;
+        }
+
+        if (!state.started) {
+          state.started = true;
+          hint.style.display = "none";
+          startWave();
+        }
+
+        if (!state.waveActive) {
+          addFloater("ROUND CLEAR", state.mouse.x, state.mouse.y - 34, colors.yellow);
+          return;
+        }
+
+        if (state.ammo <= 0) {
+          addFloater("EMPTY", state.mouse.x, state.mouse.y - 34, colors.red);
+          return;
+        }
+
+        state.ammo--;
+        state.flashTimer = 0.1;
+        state.shotFeedback = "MISS";
+        state.shotFeedbackTimer = 0.42;
+        addPuff(state.mouse.x, state.mouse.y, colors.yellow);
+
+        let best = null;
+        let bestDist = Infinity;
+        for (const duck of state.ducks) {
+          if (duck.dead || duck.hit) continue;
+          const dx = state.mouse.x - duck.x;
+          const dy = state.mouse.y - duck.y;
+          const d = Math.hypot(dx, dy);
+          if (d < 44 && d < bestDist) {
+            best = duck;
+            bestDist = d;
+          }
+        }
+
+        if (best) {
+          best.hit = true;
+          best.freezeTimer = 0.34;
+          best.flash = 0.28;
+          best.vx = 0;
+          best.vy = 0;
+          best.targetVx = 0;
+          best.targetVy = 0;
+          best.spin = rand(-8.5, 8.5) || 5.5;
+          const points = 100 + state.round * 25;
+          state.score += points;
+          state.hitThisWave++;
+          state.shotFeedback = "HIT";
+          addPuff(best.x, best.y, colors.white);
+          addFloater("HIT", best.x, best.y - 68, colors.white, 0.55, 20);
+          addFloater(`+${points}`, best.x, best.y - 46, colors.yellow, 0.95, 22);
+        } else {
+          state.missedShotsThisWave++;
+          addFloater("MISS", state.mouse.x, state.mouse.y - 42, colors.white, 0.62, 22);
+        }
+      }
+
+      function update(dt) {
+        if (state.flashTimer > 0) state.flashTimer -= dt;
+        if (state.shotFeedbackTimer > 0) state.shotFeedbackTimer -= dt;
+        if (state.roundBannerTimer > 0) state.roundBannerTimer -= dt;
+
+        if (state.started && !state.gameOver) {
+          if (state.waveActive) {
+            state.spawnTimer -= dt;
+            const maxDucks = clamp(2 + Math.floor(state.round / 2), 2, 6);
+            if (state.spawnTimer <= 0 && liveDucks() < maxDucks && state.spawnedThisWave < state.waveSize) {
+              spawnDuck();
+              state.spawnTimer = rand(0.5, 1.05) / clamp(1 + state.round * 0.07, 1, 1.7);
+            }
+
+            const activeDucks = liveDucks();
+            if (state.ammo <= 0 && activeDucks === 0 && state.spawnedThisWave < state.waveSize) {
+              state.escapedThisWave += state.waveSize - state.spawnedThisWave;
+              state.spawnedThisWave = state.waveSize;
+              addFloater("OUT OF AMMO", W / 2, 146, colors.red, 1, 26);
+            }
+
+            if (state.spawnedThisWave >= state.waveSize && activeDucks === 0) {
+              state.waveActive = false;
+              state.waveBreakTimer = 1.75;
+              const label = state.hitThisWave === state.waveSize ? "PERFECT WAVE" : "WAVE OVER";
+              addFloater(label, W / 2, 118, colors.yellow, 1.1, 30);
+            }
+          } else {
+            state.waveBreakTimer -= dt;
+            if (state.waveBreakTimer <= 0) {
+              if (state.escapedThisWave >= MAX_ESCAPES_PER_ROUND) {
+                endGame();
+              } else {
+                state.round++;
+                startWave();
+              }
+            }
+          }
+        }
+
+        for (const duck of state.ducks) {
+          duck.flap += dt * (11 + Math.min(state.round, 8) * 0.6);
+          duck.wingPose = Math.sin(duck.flap);
+          if (duck.flash > 0) duck.flash -= dt;
+          if (duck.hit && !duck.falling) {
+            duck.freezeTimer -= dt;
+            duck.bobPhase += dt * 7.5;
+            duck.bobOffset = Math.sin(duck.bobPhase) * 3;
+            duck.tilt += dt * 2.4;
+            if (duck.freezeTimer <= 0) {
+              duck.falling = true;
+              duck.vx = rand(-34, 34);
+              duck.vy = rand(40, 95);
+              duck.bobOffset = 0;
+              duck.tilt = 0;
+            }
+          } else if (duck.falling) {
+            duck.vy += GRAVITY * dt;
+            duck.tilt += dt * duck.spin;
+          } else {
+            duck.life -= dt;
+            if (duck.life <= 0 && !duck.flyAway) {
+              duck.flyAway = true;
+              duck.targetVx = Math.sign(duck.vx || 1) * (220 + state.round * 16);
+              duck.targetVy = -rand(95, 170);
+            }
+            duck.driftTimer -= dt;
+            if (duck.driftTimer <= 0 && !duck.flyAway) {
+              const dir = Math.sign(duck.vx || (Math.random() > 0.5 ? 1 : -1));
+              const speed = rand(96, 164) * difficultySpeed(state.round);
+              duck.targetVx = dir * speed;
+              duck.targetVy = rand(-92, 78) * (0.85 + Math.min(state.round * 0.025, 0.35));
+              duck.driftTimer = rand(0.34, 0.9);
+            }
+            duck.vx += (duck.targetVx - duck.vx) * clamp(dt * 2.8, 0, 1);
+            duck.vy += (duck.targetVy - duck.vy) * clamp(dt * 2.15, 0, 1);
+            duck.vy += 24 * dt;
+            duck.bobPhase += dt * duck.bobSpeed;
+            duck.bobOffset = Math.sin(duck.bobPhase) * duck.bobAmp;
+            if (!duck.flyAway) {
+              if (duck.y < 120) duck.targetVy = Math.abs(duck.targetVy) + 44;
+              if (duck.y > 430) duck.targetVy = -Math.abs(duck.targetVy) - 58;
+            }
+          }
+
+          duck.x += duck.vx * dt;
+          duck.y += duck.vy * dt;
+
+          if (!duck.falling && !duck.flyAway) {
+            if (duck.x < 34 || duck.x > W - 34) {
+              duck.vx *= -0.55;
+              duck.targetVx = Math.abs(duck.targetVx) * (duck.x < 34 ? 1 : -1);
+            }
+            if (duck.y < 68) duck.vy = Math.abs(duck.vy) * 0.85;
+            if (duck.y > GROUND_Y - 20) duck.vy = -Math.abs(duck.vy) - 80;
+          }
+
+          if (duck.falling && duck.y >= GROUND_Y - 8) {
+            duck.dead = true;
+            queueDog(duck);
+            addPuff(duck.x, GROUND_Y - 12, colors.white);
+          } else if (duck.y > H + 50 || duck.x < -120 || duck.x > W + 120) {
+            if (!duck.counted && !duck.hit && state.waveActive) {
+              duck.counted = true;
+              state.escapedThisWave++;
+            }
+            duck.dead = true;
+          }
+        }
+
+        state.ducks = state.ducks.filter(d => !d.dead);
+        updateDog(dt);
+
+        for (const puff of state.puffs) {
+          puff.life -= dt;
+          puff.x += puff.vx * dt;
+          puff.y += puff.vy * dt;
+          puff.vy += 230 * dt;
+        }
+        state.puffs = state.puffs.filter(p => p.life > 0);
+
+        for (const floater of state.floaters) {
+          floater.life -= dt;
+          floater.y -= 42 * dt;
+        }
+        state.floaters = state.floaters.filter(f => f.life > 0);
+      }
+
+      function drawCloud(x, y, s) {
+        rect(x, y + 16 * s, 72 * s, 20 * s, colors.cloud);
+        rect(x + 14 * s, y, 28 * s, 34 * s, colors.cloud);
+        rect(x + 42 * s, y + 8 * s, 40 * s, 28 * s, colors.cloud);
+        rect(x + 7 * s, y + 35 * s, 60 * s, 7 * s, "rgba(0,0,0,.08)");
+      }
+
+      function drawBackground() {
+        rect(0, 0, W, H, colors.sky);
+        rect(0, 0, W, 92, colors.sky2);
+        drawCloud(92, 82, 1.1);
+        drawCloud(604, 62, 0.9);
+        drawCloud(770, 154, 0.72);
+
+        rect(0, GROUND_Y, W, GRASS_H, colors.green);
+        for (let x = -12; x < W + 20; x += 24) {
+          rect(x, GROUND_Y - 18, 12, 28, colors.lime);
+          rect(x + 8, GROUND_Y - 32, 10, 42, colors.darkGreen);
+          rect(x + 17, GROUND_Y - 14, 12, 24, colors.lime);
+        }
+        rect(0, GROUND_Y + 78, W, 18, colors.darkGreen);
+        rect(0, GROUND_Y + 112, W, 48, "#7a471d");
+        for (let x = 0; x < W; x += 52) {
+          rect(x, GROUND_Y + 126, 28, 10, "#5a2d15");
+        }
+      }
+
+      function drawForegroundGrass() {
+        rect(0, GROUND_Y - 2, W, 26, colors.green);
+        for (let x = -8; x < W + 16; x += 18) {
+          rect(x, GROUND_Y - 20, 8, 30, colors.darkGreen);
+          rect(x + 7, GROUND_Y - 32, 8, 42, colors.lime);
+          rect(x + 13, GROUND_Y - 16, 9, 26, colors.darkGreen);
+        }
+      }
+
+      function drawDuck(duck) {
+        const s = duck.size;
+        const dir = duck.vx >= 0 ? 1 : -1;
+        const drawY = duck.y + (duck.falling ? 0 : duck.bobOffset);
+        const px = (gx, gy, gw, gh, color) => rect(duck.x + gx * s * dir, drawY + gy * s, gw * s * dir, gh * s, color);
+
+        ctx.save();
+        ctx.translate(Math.round(duck.x), Math.round(drawY));
+        if (duck.falling) ctx.rotate(duck.tilt);
+        else if (duck.hit) ctx.rotate(Math.sin(duck.tilt) * 0.08);
+        ctx.translate(-Math.round(duck.x), -Math.round(drawY));
+
+        const bodyColor = duck.flash > 0 ? colors.white : duck.palette.body;
+        const wingColor = duck.flash > 0 ? colors.yellow : duck.palette.wing;
+        const headColor = duck.flash > 0 ? colors.white : duck.palette.head;
+        const pose = duck.falling ? -0.2 : duck.wingPose;
+
+        px(-10, -4, 20, 10, bodyColor);
+        px(-6, 6, 14, 6, bodyColor);
+        px(6, -12, 10, 9, headColor);
+        px(14, -8, 7, 4, colors.orange);
+        px(9, -10, 2, 2, colors.white);
+        px(10, -10, 1, 1, colors.black);
+        px(-15, 0, 8, 4, bodyColor);
+
+        if (pose > 0.45) {
+          px(-7, -20, 10, 17, wingColor);
+          px(-4, -29, 8, 10, wingColor);
+          px(1, -23, 6, 12, wingColor);
+        } else if (pose < -0.45) {
+          px(-4, 2, 14, 14, wingColor);
+          px(-1, 14, 10, 9, wingColor);
+          px(4, 20, 7, 5, wingColor);
+        } else {
+          px(-8, -7, 16, 9, wingColor);
+          px(-12, -4, 8, 6, wingColor);
+        }
+
+        px(-8, 11, 5, 3, colors.orange);
+        px(0, 12, 5, 3, colors.orange);
+
+        if (duck.hit) {
+          rect(duck.x - 10, drawY - 18, 20, 5, colors.red);
+        }
+        ctx.restore();
+      }
+
+      function drawDogDuck(dog) {
+        if (!dog.duckPalette) return;
+        const y = dog.y - 24;
+        const p = dog.duckPalette;
+        rect(dog.x - 48, y - 10, 33, 13, p.body);
+        rect(dog.x - 28, y - 22, 17, 12, p.head);
+        rect(dog.x - 58, y - 4, 12, 5, p.wing);
+        rect(dog.x - 13, y - 18, 9, 4, colors.orange);
+        rect(dog.x - 24, y - 18, 2, 2, colors.white);
+        rect(dog.x - 23, y - 18, 1, 1, colors.black);
+      }
+
+      function drawDog() {
+        const dog = state.dog;
+        if (dog.mode === "hidden") return;
+        const x = Math.round(dog.x);
+        const y = Math.round(dog.y);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 86, W, GROUND_Y - 70);
+        ctx.clip();
+
+        drawDogDuck(dog);
+        rect(x - 46, y + 26, 92, 38, "#6b3b21");
+        rect(x - 34, y + 8, 68, 34, "#8b4a28");
+        rect(x - 48, y + 14, 16, 30, "#4b2919");
+        rect(x + 32, y + 14, 16, 30, "#4b2919");
+        rect(x - 28, y - 12, 56, 34, "#9a5b35");
+        rect(x - 20, y + 4, 40, 20, colors.tan);
+        rect(x - 40, y - 2, 16, 28, "#4b2919");
+        rect(x + 24, y - 2, 16, 28, "#4b2919");
+        rect(x - 15, y - 3, 7, 7, colors.black);
+        rect(x + 8, y - 3, 7, 7, colors.black);
+        rect(x - 3, y + 8, 8, 6, colors.black);
+        rect(x - 10, y + 17, 20, 5, colors.red);
+        rect(x - 50, y + 62, 100, 24, colors.darkGreen);
+        ctx.restore();
+      }
+
+      function drawPuffs() {
+        for (const puff of state.puffs) {
+          const a = clamp(puff.life / puff.max, 0, 1);
+          ctx.globalAlpha = a;
+          rect(puff.x - puff.s / 2, puff.y - puff.s / 2, puff.s, puff.s, puff.color);
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      function drawHud() {
+        rect(0, 0, W, 86, colors.black);
+        rect(0, 0, W, 6, colors.yellow);
+        rect(0, 80, W, 6, "#7a471d");
+        rect(16, 14, W - 32, 56, "#262626");
+        rect(24, 22, W - 48, 40, "#101010");
+
+        text(`SCORE ${String(state.score).padStart(6, "0")}`, 38, 30, 20, colors.white);
+        text(`ROUND ${state.round}`, 268, 30, 20, colors.yellow);
+
+        const progress = state.waveSize ? `${state.hitThisWave + state.escapedThisWave}/${state.waveSize}` : "0/0";
+        text(`DUCKS ${progress}`, 420, 30, 20, colors.white);
+        text(`HIT ${state.hitThisWave}`, 574, 30, 20, colors.lime);
+        text(`MISS ${state.missedShotsThisWave}`, 672, 30, 20, colors.red);
+        text(`LOST ${state.escapedThisWave}`, 790, 30, 20, colors.white);
+
+        text(`${state.ammo}/${state.maxAmmo}`, 900, 30, 20, state.ammo ? colors.yellow : colors.red);
+        const chamberCount = 6;
+        const loadedChambers = state.maxAmmo ? Math.ceil(state.ammo / state.maxAmmo * chamberCount) : 0;
+        for (let i = 0; i < chamberCount; i++) {
+          const x = 790 + i * 17;
+          const live = i < loadedChambers;
+          rect(x, 53, 12, 7, live ? colors.red : "#555");
+          rect(x + 9, 55, 5, 4, live ? colors.yellow : "#3b3b3b");
+        }
+
+        if (state.shotFeedbackTimer > 0) {
+          const c = state.shotFeedback === "HIT" ? colors.yellow : colors.white;
+          text(state.shotFeedback, W / 2, 54, 18, c, "center");
+        }
+      }
+
+      function drawFloaters() {
+        for (const floater of state.floaters) {
+          ctx.globalAlpha = clamp(floater.life / floater.max, 0, 1);
+          text(floater.label, floater.x, floater.y, floater.size, floater.color, "center");
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      function drawCrosshair() {
+        const x = Math.round(state.mouse.x);
+        const y = Math.round(state.mouse.y);
+        const c = state.flashTimer > 0 ? colors.yellow : colors.red;
+        if (state.flashTimer > 0) {
+          const a = clamp(state.flashTimer / 0.1, 0, 1);
+          ctx.globalAlpha = a;
+          rect(x - 17, y - 3, 34, 6, colors.yellow);
+          rect(x - 3, y - 17, 6, 34, colors.yellow);
+          rect(x - 10, y - 10, 20, 20, colors.white);
+          ctx.globalAlpha = 1;
+        }
+        rect(x - 2, y - 24, 4, 17, colors.black);
+        rect(x - 2, y + 8, 4, 17, colors.black);
+        rect(x - 24, y - 2, 17, 4, colors.black);
+        rect(x + 8, y - 2, 17, 4, colors.black);
+        rect(x - 1, y - 22, 2, 14, c);
+        rect(x - 1, y + 9, 2, 14, c);
+        rect(x - 22, y - 1, 14, 2, c);
+        rect(x + 9, y - 1, 14, 2, c);
+        rect(x - 5, y - 5, 10, 10, colors.black);
+        rect(x - 3, y - 3, 6, 6, colors.white);
+        rect(x - 1, y - 1, 2, 2, c);
+      }
+
+      function drawTitle() {
+        if (state.started || state.gameOver) return;
+        rect(W / 2 - 292, 170, 584, 138, "rgba(23,23,23,.86)");
+        rect(W / 2 - 276, 186, 552, 106, "#2b2b2b");
+        text("PIXEL DUCK HUNT", W / 2, 204, 46, colors.yellow, "center");
+        text("WAVES LOAD FRESH AMMO", W / 2, 260, 22, colors.white, "center");
+      }
+
+      function drawGameOver() {
+        if (!state.gameOver) return;
+        ctx.globalAlpha = 0.86;
+        rect(0, 86, W, GROUND_Y - 86, colors.black);
+        ctx.globalAlpha = 1;
+
+        rect(W / 2 - 278, 146, 556, 238, "#101010");
+        rect(W / 2 - 258, 166, 516, 198, "#2b2b2b");
+        rect(W / 2 - 258, 166, 516, 8, colors.red);
+        rect(W / 2 - 258, 356, 516, 8, colors.yellow);
+        text("GAME OVER", W / 2, 190, 54, colors.red, "center");
+        text(`FINAL SCORE ${String(state.finalScore).padStart(6, "0")}`, W / 2, 262, 26, colors.yellow, "center");
+        text(`YOU REACHED ROUND ${state.round}`, W / 2, 304, 20, colors.white, "center");
+        text("CLICK OR TAP TO RESTART", W / 2, 402, 24, colors.white, "center");
+      }
+
+      function drawRoundBanner() {
+        if (!state.started || state.roundBannerTimer <= 0) return;
+        ctx.globalAlpha = clamp(state.roundBannerTimer / 0.45, 0, 1);
+        rect(W / 2 - 184, 102, 368, 62, "rgba(23,23,23,.86)");
+        rect(W / 2 - 172, 114, 344, 38, "#2b2b2b");
+        text(`ROUND ${state.round}  DUCKS ${state.waveSize}`, W / 2, 123, 24, colors.yellow, "center");
+        ctx.globalAlpha = 1;
+      }
+
+      function render() {
+        drawBackground();
+        for (const duck of state.ducks) drawDuck(duck);
+        drawPuffs();
+        drawDog();
+        drawForegroundGrass();
+        drawHud();
+        drawFloaters();
+        drawRoundBanner();
+        drawTitle();
+        drawGameOver();
+        drawCrosshair();
+      }
+
+      function loop(now) {
+        const dt = Math.min(0.033, (now - state.last) / 1000);
+        state.last = now;
+        update(dt);
+        render();
+        requestAnimationFrame(loop);
+      }
+
+      shell.addEventListener("pointermove", setPointer);
+      shell.addEventListener("pointerdown", (e) => {
+        setPointer(e);
+        shoot();
+      });
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") shoot();
+      });
+
+      window.__gpt = { state, canvas, shell, W, H }; // read-only autoplay hook
+      render();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
